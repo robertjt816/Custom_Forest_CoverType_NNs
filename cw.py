@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 import sklearn.model_selection as skms
+import matplotlib.pyplot as plt
 
 rng = np.random.default_rng(39403947)
 
@@ -74,6 +75,9 @@ class MLP:
         print(f"Number of outputs: {self.n_outputs}")
 
     def prediction(self, x, activation_funcs):
+        self.weighted_sums.clear() #Clear weighted_sums list for next prediction cycle
+        self.activations.clear() #Clear activations list for next prediction cycle
+        
         for weights, biases, activation in zip(self.weights, self.biases, activation_funcs):
             self.weighted_sums.append(np.dot(x, weights)+biases) #Need each layer's weighted sum for backprop
             
@@ -91,26 +95,47 @@ class MLP:
     # [0. 0. 0. 0. 1.]]
     #np.argmax(x, axis=1) format:
     # [4 4 4 0 4]
-    
 
-    def baseline_backpropogate(self, input, prediction, ground_truth, n_samples, learning_rate): #Backpropagation func for set single hidden layer
-        #2nd layer of dvs
-        dl_dws2 = (prediction - ground_truth) * MLP.sigmoid_dv(self.weighted_sums[1]) #The derivative of the loss with respect to the second weighted sum (the final ws)
-        dl_dw2 = np.dot(self.activations[0].T,dl_dws2)/n_samples #...
-        dl_db2 = np.sum(dl_dws2, axis=0, keepdims=True)/n_samples
-        #1st layer of dvs
-        dl_da1 = np.dot(dl_dws2,self.weights[1].T)
-        dl_dws1 = dl_da1 * MLP.relu_dv(self.weighted_sums[0])
-        dl_dw1 = np.dot(input.T,dl_dws1) / n_samples
-        dl_db1 = np.sum(dl_dws1, axis=0, keepdims=True)/n_samples
-        #Update weights
-        self.biases[0] -= learning_rate * dl_db1
-        self.weights[0] -= learning_rate * dl_dw1
-        self.biases[1] -= learning_rate * dl_db2
-        self.weights[1] -= learning_rate * dl_dw2
+    def backpropagate(self, input, prediction, ground_truth, n_samples, learning_rate):
+        n_outputs = prediction.shape[1]
+        n_layers = len(self.weights)
 
-        self.weighted_sums.clear() #Clear weighted_sums list for next prediction cycle to populate it
-        self.activations.clear() #Clear activations list for next prediction cycle to populate it
+        #Initialize lists of gradients (for weights and biases)
+        weight_gradients = [None] * n_layers
+        bias_gradients = [None] * n_layers
+
+        #The derivative of the loss with respect to the final prediction (dL/dyhat)
+        dA = (2/n_outputs) * (prediction - ground_truth)
+
+        #Starting from final layer and moving to first
+        for layer in reversed(range(n_layers)):
+            if layer == n_layers - 1:
+                #The derivative of the loss with respect to the weighted sum - G (dL/dG)
+                dG = dA*MLP.sigmoid_dv(self.weighted_sums[layer])
+            else:
+                dG = dA*MLP.relu_dv(self.weighted_sums[layer]) #sigmoid for final layer ^, relu for inner layers
+
+            #input for layer is the activation function of the previous layer
+            if layer == 0:
+                layer_input = input
+            else:
+                layer_input = self.activations[layer - 1]
+
+            #Calculate final weight and bias gradients
+            weight_gradients[layer] = np.dot(layer_input.T, dG)/n_samples #Multiply layer input (dG/dw) with dG(dL/dG) to get final gradient (dL/dw)
+            bias_gradients[layer] = np.sum(dG, axis=0, keepdims=True)/n_samples #Derivative of weighted sum with respect to the bias is 1, so dL/db is = dL/dG (which is averaged)
+
+            #Propagating the gradient from this layer to the previous layer
+            if layer > 0:
+                #The derivative of the loss with respect to the activations of this layer (dL/dA) = dL/dG * dG/dA (dG/dA = weights of this layer)
+                dA = np.dot(dG, self.weights[layer].T)
+
+        #Adjust weights and biases according to the gradients calculated for each layer
+        for layer in range(n_layers):
+            self.weights[layer] -= learning_rate * weight_gradients[layer]
+            self.biases[layer] -= learning_rate * bias_gradients[layer]
+                
+            
 
     @staticmethod
     def loss(ground_truth, prediction): #Using MSE
@@ -132,7 +157,7 @@ class MLP:
         return np.maximum(0, x)
     @staticmethod
     def relu_dv(x):
-        return np.where(x>0, 1, 0)
+        return np.where(x > 0, 1, 0)
     @staticmethod
     def sigmoid(x):
         return 1 / (1 + np.exp(-x))
@@ -143,53 +168,101 @@ class MLP:
     
 #Size of input values caused predictions blow up in sigmoid
 #Sample prediction before standardization: [1.         1.         0.99999995 1.         1.        ]
-def standardization(input_data): #z-score normalization
-    mean = np.mean(input_data, axis=0)
-    std = np.std(input_data, axis=0)
-
+def standardization(input_data, mean, std): #z-score normalization
     return (input_data - mean)/std
 
 #Fitting 1d ground truth list to the 5 node output of the baseline MLP
 # +Converts ground truth list to values 0-4 instead of random 5 from 1-7
-def y_shaping(y, n_outputs):
-    classes = np.unique(y) #Returns list of possible classes ([3, 4, 5, 6, 7] for this seed)
+def y_shaping(y, classes, n_outputs):
     adjusted_indices = np.searchsorted(classes, y) #Converts y's gt classes to 0-4 instead of random 5 from 1-7
     gt = np.zeros((len(y), n_outputs))
     row_indices = np.arange(len(y)) #Creates a list from 0 to y
     gt[row_indices, adjusted_indices] = 1
     return gt, adjusted_indices #First return val: formatted for MLP, Second return val: formatted for accuracy measure
 
+
 def main():
     x, y = dataset_setup("covtype-10.csv")
     
     #train and test data split
-    x_train, x_test, y_train, y_test = skms.train_test_split(x, y, test_size=0.2, shuffle=False)
+    x_train, x_val, y_train, y_val = skms.train_test_split(x, y, test_size=0.2, shuffle=True, random_state=39403947)
 
-    y_train, y_train_indices_updated = y_shaping(y_train, 5)
-    y_test, y_test_indices_updated= y_shaping(y_test, 5)
+    classes = np.unique(y) #Returns list of possible classes ([3, 4, 5, 6, 7] for this seed)
 
-    x_train = standardization(x_train)
-    x_test = standardization(x_test)
+    y_train, y_train_indices_updated = y_shaping(y_train, classes, 5)
+    y_val, y_val_indices_updated= y_shaping(y_val, classes, 5)
 
-    baseline_mlp = MLP(10, 5)
-    baseline_mlp.add_hidden_layer(2)
+    mean = x_train.mean(axis=0)
+    std = x_train.std(axis=0)
+    x_train = standardization(x_train, mean, std)
+    x_val = standardization(x_val, mean, std)
+
+    # baseline_mlp = MLP(10, 5)
+    # baseline_mlp.add_hidden_layer(2)
+
+    deep_mlp = MLP(10, 5)
+    deep_mlp.add_hidden_layer(32)
+    deep_mlp.add_hidden_layer(16)
+    deep_mlp.add_hidden_layer(8)
 
 
+    #Evaluation metrics
+    training_loss = []
+    validation_loss = []
+
+    training_accuracy = []
+    validation_accuracy = []
+
+    #Baseline
+    # for i in range(5000):
+    #     #Training loop
+    #     prediction, predicted_classes = baseline_mlp.prediction(x_train, [MLP.relu, MLP.sigmoid])
+    #     training_loss.append(MLP.loss(y_train, prediction))
+    #     training_accuracy.append(MLP.accuracy(y_train_indices_updated, predicted_classes))
+    #     baseline_mlp.backpropagate(x_train, prediction, y_train, len(x_train), 0.1)
+
+    #     #Validation loop
+    #     val_prediction, val_predicted_classes = baseline_mlp.prediction(x_val, [MLP.relu, MLP.sigmoid])
+    #     validation_loss.append(MLP.loss(y_val, val_prediction))
+    #     validation_accuracy.append(MLP.accuracy(y_val_indices_updated, val_predicted_classes))
+
+    # training_loss.clear()
+    # validation_loss.clear()
+    # training_accuracy.clear()
+    # validation_accuracy.clear()
+
+    #Deep Model
     for i in range(5000):
-        prediction, predicted_classes = baseline_mlp.prediction(x_train, [MLP.relu, MLP.sigmoid])
-        if i % 100 == 0:
-            print(f"loss: {MLP.loss(y_train, prediction)}")
-            print(f"accuracy: {MLP.accuracy(y_train_indices_updated, predicted_classes)}")
-        baseline_mlp.baseline_backpropogate(x_train, prediction, y_train, len(x_train), 0.1)
+        #Training loop
+        prediction, predicted_classes = deep_mlp.prediction(x_train, [MLP.relu, MLP.relu, MLP.relu, MLP.sigmoid])
+        training_loss.append(MLP.loss(y_train, prediction))
+        training_accuracy.append(MLP.accuracy(y_train_indices_updated, predicted_classes))
+        deep_mlp.backpropagate(x_train, prediction, y_train, len(x_train), 0.1)
+
+        #Validation loop
+        val_prediction, val_predicted_classes = deep_mlp.prediction(x_val, [MLP.relu, MLP.relu, MLP.relu, MLP.sigmoid])
+        validation_loss.append(MLP.loss(y_val, val_prediction))
+        validation_accuracy.append(MLP.accuracy(y_val_indices_updated, val_predicted_classes))
     
-    
+    #Loss graphing
+    plt.plot(training_loss, label="Training Loss")
+    plt.plot(validation_loss, label="Validation Loss")
+    plt.xlabel("Epoch")
+    plt.ylabel("Mean Squared Error Loss")
+    plt.title("Training vs Validation Loss")
+    plt.legend()
+    plt.savefig("loss_graph.png")
+    plt.show()
 
-
-    
-
-
-
-    #Note: Make sure to clear weighted_sums and activations lists from the MLP object after backprop finishes
+    #Accuracy graphing
+    plt.plot(training_accuracy, label="Training Accuracy")
+    plt.plot(validation_accuracy, label="Validation Accuracy")
+    plt.xlabel("Epoch")
+    plt.ylabel("Accuracy")
+    plt.title("Training vs Validation Accuracy")
+    plt.legend()
+    plt.savefig("accuracy_graph.png")
+    plt.show()
 
 if __name__ == "__main__":
     main()
