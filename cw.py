@@ -38,6 +38,7 @@ class MLP:
         self.biases = []
         self.weighted_sums = [] #populated in prediction func, for use in backprop
         self.activations = [] #populated in prediction func, for use in backprop
+        self.binary_masks = []
 
     #Creates hidden layer between inputs and outputs
     #Each subsequent call adds another hidden layer in between the previously created hidden layer and output layer
@@ -74,29 +75,34 @@ class MLP:
         print(f"Weights list: {self.weights}")
         print(f"Number of outputs: {self.n_outputs}")
 
-    def prediction(self, x, activation_funcs):
+    def prediction(self, x, activation_funcs, dropout):
         self.weighted_sums.clear() #Clear weighted_sums list for next prediction cycle
         self.activations.clear() #Clear activations list for next prediction cycle
+        self.binary_masks.clear()
         
-        for weights, biases, activation in zip(self.weights, self.biases, activation_funcs):
+        for layer_index, (weights, biases, activation) in enumerate(zip(self.weights, self.biases, activation_funcs)):
             self.weighted_sums.append(np.dot(x, weights)+biases) #Need each layer's weighted sum for backprop
             
             x = activation(np.dot(x, weights) + biases)
+
+            if dropout and (layer_index < len(self.weights)-1):
+                x, mask = self.dropout(x, 0.2)
+                self.binary_masks.append(mask)
 
             self.activations.append(x) #Need each layer's activation func output for backprop
 
         return x, np.argmax(x, axis=1) #Outputs list of all 5 classes final activation output and the list of the indices of the highest value outputs (the class prediction)
 
     #x format:
-    # [[1. 0. 0. 0. 0.]
-    # [0. 1. 0. 0. 0.]
-    # [0. 0. 1. 0. 0.]
-    # [0. 0. 0. 1. 0.]
-    # [0. 0. 0. 0. 1.]]
+    # [[0.9 0.2 0.1 0.1 0.4]
+    #  [0.8 0.3 0.1 0.1 0.3]
+    #  [0.9 0.2 0.3 0.1 0.5]
+    #  [0.7 0.1 0.2 0.1 0.3]
+    #  [0.9 0.2 0.2 0.3 0.3]]
     #np.argmax(x, axis=1) format:
     # [4 4 4 0 4]
 
-    def backpropagate(self, input, prediction, ground_truth, n_samples, learning_rate):
+    def backpropagate(self, input, prediction, ground_truth, n_samples, learning_rate, weight_decay):
         n_outputs = prediction.shape[1]
         n_layers = len(self.weights)
 
@@ -109,6 +115,10 @@ class MLP:
 
         #Starting from final layer and moving to first
         for layer in reversed(range(n_layers)):
+            #(for dropout) Applying the same masks that were used during the prediction
+            if layer < len(self.binary_masks):
+                dA = (dA * self.binary_masks[layer])/0.8
+            
             if layer == n_layers - 1:
                 #The derivative of the loss with respect to the weighted sum - G (dL/dG)
                 dG = dA*MLP.sigmoid_dv(self.weighted_sums[layer])
@@ -125,6 +135,10 @@ class MLP:
             weight_gradients[layer] = np.dot(layer_input.T, dG)/n_samples #Multiply layer input (dG/dw) with dG(dL/dG) to get final gradient (dL/dw)
             bias_gradients[layer] = np.sum(dG, axis=0, keepdims=True)/n_samples #Derivative of weighted sum with respect to the bias is 1, so dL/db is = dL/dG (which is averaged)
 
+            #Weight Decay
+            if weight_decay != 0:
+                weight_gradients[layer] = weight_gradients[layer] + (weight_decay * self.weights[layer]) #Add the derivative of the weight decay penalty
+
             #Propagating the gradient from this layer to the previous layer
             if layer > 0:
                 #The derivative of the loss with respect to the activations of this layer (dL/dA) = dL/dG * dG/dA (dG/dA = weights of this layer)
@@ -140,6 +154,7 @@ class MLP:
     @staticmethod
     def loss(ground_truth, prediction): #Using MSE
         return np.mean((ground_truth - prediction) ** 2) #Averages across each samples' row and then across all samples
+
 
     @staticmethod
     def accuracy(ground_truth, predicted_classes):
@@ -165,6 +180,13 @@ class MLP:
     def sigmoid_dv(x):
         s = MLP.sigmoid(x)
         return s * (1 - s)
+
+    #Deep model adjustments
+    def dropout(self, activations, dropout_rate):
+        mask = rng.random(activations.shape) > dropout_rate #Creates binary mask with a (1- dropout_rate) chance to be 1, else=0
+        alt_activations = (activations * mask)/(1-dropout_rate)
+        return alt_activations, mask
+
     
 #Size of input values caused predictions blow up in sigmoid
 #Sample prediction before standardization: [1.         1.         0.99999995 1.         1.        ]
@@ -232,15 +254,15 @@ def main():
     # validation_accuracy.clear()
 
     #Deep Model
-    for i in range(5000):
+    for i in range(10000):
         #Training loop
-        prediction, predicted_classes = deep_mlp.prediction(x_train, [MLP.relu, MLP.relu, MLP.relu, MLP.sigmoid])
+        prediction, predicted_classes = deep_mlp.prediction(x_train, [MLP.relu, MLP.relu, MLP.relu, MLP.sigmoid], dropout=True)
         training_loss.append(MLP.loss(y_train, prediction))
         training_accuracy.append(MLP.accuracy(y_train_indices_updated, predicted_classes))
-        deep_mlp.backpropagate(x_train, prediction, y_train, len(x_train), 0.1)
+        deep_mlp.backpropagate(x_train, prediction, y_train, len(x_train), learning_rate=0.1, weight_decay=0.001)
 
         #Validation loop
-        val_prediction, val_predicted_classes = deep_mlp.prediction(x_val, [MLP.relu, MLP.relu, MLP.relu, MLP.sigmoid])
+        val_prediction, val_predicted_classes = deep_mlp.prediction(x_val, [MLP.relu, MLP.relu, MLP.relu, MLP.sigmoid], dropout=False)
         validation_loss.append(MLP.loss(y_val, val_prediction))
         validation_accuracy.append(MLP.accuracy(y_val_indices_updated, val_predicted_classes))
     
