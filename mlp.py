@@ -1,33 +1,5 @@
 import numpy as np
-import pandas as pd
-import sklearn.model_selection as skms
-import matplotlib.pyplot as plt
-
-rng = np.random.default_rng(39403947)
-
-def dataset_setup(csv_path):   
-    raw_df = pd.read_csv(csv_path)
-
-    #Randomly select the 5 classes to keep
-    
-    chosen_classes = rng.choice(7, size=5, replace=False)
-    chosen_classes = chosen_classes + 1
-    raw_df = raw_df[raw_df["Cover_Type"].isin(chosen_classes)]
-
-    #Create new df only containing 2500 samples of the each of the chosen_classes
-    cov_type_df = pd.DataFrame()
-    for i in chosen_classes:
-        same_class_df = raw_df[raw_df["Cover_Type"] == i]
-        rng_sample = same_class_df.sample(n=2500, random_state=rng)
-        cov_type_df = pd.concat([cov_type_df, rng_sample])
-
-    #Splits dfs into inputs (x) and ground truths (y)
-    x = cov_type_df.drop(columns=["Cover_Type"])
-    y = cov_type_df["Cover_Type"]
-
-    return x, y
-
-
+from data_setup import rng
 
 class MLP:
     def __init__(self, n_inputs: int, n_outputs: int):
@@ -68,13 +40,6 @@ class MLP:
         self.biases.append(output_biases)
         self.weights.append(output_weights)
 
-    def print_mlp(self):
-        print(f"Number of inputs: {self.n_inputs}")
-        print(f"hl nodes list: {self.hl_nodes}")
-        print(f"Biases list: {self.biases}")
-        print(f"Weights list: {self.weights}")
-        print(f"Number of outputs: {self.n_outputs}")
-
     def prediction(self, x, activation_funcs, dropout):
         self.weighted_sums.clear() #Clear weighted_sums list for next prediction cycle
         self.activations.clear() #Clear activations list for next prediction cycle
@@ -86,7 +51,7 @@ class MLP:
             x = activation(np.dot(x, weights) + biases)
 
             if dropout and (layer_index < len(self.weights)-1):
-                x, mask = self.dropout(x, 0.2)
+                x, mask = self.dropout(x, 0.15)
                 self.binary_masks.append(mask)
 
             self.activations.append(x) #Need each layer's activation func output for backprop
@@ -117,7 +82,7 @@ class MLP:
         for layer in reversed(range(n_layers)):
             #(for dropout) Applying the same masks that were used during the prediction
             if layer < len(self.binary_masks):
-                dA = (dA * self.binary_masks[layer])/0.8
+                dA = (dA * self.binary_masks[layer])/0.85
             
             if layer == n_layers - 1:
                 #The derivative of the loss with respect to the weighted sum - G (dL/dG)
@@ -181,111 +146,8 @@ class MLP:
         s = MLP.sigmoid(x)
         return s * (1 - s)
 
-    #Deep model adjustments
+    #Deep model adjustment
     def dropout(self, activations, dropout_rate):
         mask = rng.random(activations.shape) > dropout_rate #Creates binary mask with a (1- dropout_rate) chance to be 1, else=0
         alt_activations = (activations * mask)/(1-dropout_rate)
         return alt_activations, mask
-
-    
-#Size of input values caused predictions blow up in sigmoid
-#Sample prediction before standardization: [1.         1.         0.99999995 1.         1.        ]
-def standardization(input_data, mean, std): #z-score normalization
-    return (input_data - mean)/std
-
-#Fitting 1d ground truth list to the 5 node output of the baseline MLP
-# +Converts ground truth list to values 0-4 instead of random 5 from 1-7
-def y_shaping(y, classes, n_outputs):
-    adjusted_indices = np.searchsorted(classes, y) #Converts y's gt classes to 0-4 instead of random 5 from 1-7
-    gt = np.zeros((len(y), n_outputs))
-    row_indices = np.arange(len(y)) #Creates a list from 0 to y
-    gt[row_indices, adjusted_indices] = 1
-    return gt, adjusted_indices #First return val: formatted for MLP, Second return val: formatted for accuracy measure
-
-
-def main():
-    x, y = dataset_setup("covtype-10.csv")
-    
-    #train and test data split
-    x_train, x_val, y_train, y_val = skms.train_test_split(x, y, test_size=0.2, shuffle=True, random_state=39403947)
-
-    classes = np.unique(y) #Returns list of possible classes ([3, 4, 5, 6, 7] for this seed)
-
-    y_train, y_train_indices_updated = y_shaping(y_train, classes, 5)
-    y_val, y_val_indices_updated= y_shaping(y_val, classes, 5)
-
-    mean = x_train.mean(axis=0)
-    std = x_train.std(axis=0)
-    x_train = standardization(x_train, mean, std)
-    x_val = standardization(x_val, mean, std)
-
-    # baseline_mlp = MLP(10, 5)
-    # baseline_mlp.add_hidden_layer(2)
-
-    deep_mlp = MLP(10, 5)
-    deep_mlp.add_hidden_layer(32)
-    deep_mlp.add_hidden_layer(16)
-    deep_mlp.add_hidden_layer(8)
-
-
-    #Evaluation metrics
-    training_loss = []
-    validation_loss = []
-
-    training_accuracy = []
-    validation_accuracy = []
-
-    #Baseline
-    # for i in range(5000):
-    #     #Training loop
-    #     prediction, predicted_classes = baseline_mlp.prediction(x_train, [MLP.relu, MLP.sigmoid])
-    #     training_loss.append(MLP.loss(y_train, prediction))
-    #     training_accuracy.append(MLP.accuracy(y_train_indices_updated, predicted_classes))
-    #     baseline_mlp.backpropagate(x_train, prediction, y_train, len(x_train), 0.1)
-
-    #     #Validation loop
-    #     val_prediction, val_predicted_classes = baseline_mlp.prediction(x_val, [MLP.relu, MLP.sigmoid])
-    #     validation_loss.append(MLP.loss(y_val, val_prediction))
-    #     validation_accuracy.append(MLP.accuracy(y_val_indices_updated, val_predicted_classes))
-
-    # training_loss.clear()
-    # validation_loss.clear()
-    # training_accuracy.clear()
-    # validation_accuracy.clear()
-
-    #Deep Model
-    for i in range(10000):
-        #Training loop
-        prediction, predicted_classes = deep_mlp.prediction(x_train, [MLP.relu, MLP.relu, MLP.relu, MLP.sigmoid], dropout=True)
-        training_loss.append(MLP.loss(y_train, prediction))
-        training_accuracy.append(MLP.accuracy(y_train_indices_updated, predicted_classes))
-        deep_mlp.backpropagate(x_train, prediction, y_train, len(x_train), learning_rate=0.1, weight_decay=0.001)
-
-        #Validation loop
-        val_prediction, val_predicted_classes = deep_mlp.prediction(x_val, [MLP.relu, MLP.relu, MLP.relu, MLP.sigmoid], dropout=False)
-        validation_loss.append(MLP.loss(y_val, val_prediction))
-        validation_accuracy.append(MLP.accuracy(y_val_indices_updated, val_predicted_classes))
-    
-    #Loss graphing
-    plt.plot(training_loss, label="Training Loss")
-    plt.plot(validation_loss, label="Validation Loss")
-    plt.xlabel("Epoch")
-    plt.ylabel("Mean Squared Error Loss")
-    plt.title("Training vs Validation Loss")
-    plt.legend()
-    plt.savefig("loss_graph.png")
-    plt.show()
-
-    #Accuracy graphing
-    plt.plot(training_accuracy, label="Training Accuracy")
-    plt.plot(validation_accuracy, label="Validation Accuracy")
-    plt.xlabel("Epoch")
-    plt.ylabel("Accuracy")
-    plt.title("Training vs Validation Accuracy")
-    plt.legend()
-    plt.savefig("accuracy_graph.png")
-    plt.show()
-
-if __name__ == "__main__":
-    main()
-
